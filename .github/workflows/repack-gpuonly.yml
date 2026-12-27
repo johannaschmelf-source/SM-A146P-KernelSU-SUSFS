@@ -1,0 +1,69 @@
+name: Repack vendor_dlkm GPU-only (1068, CPU stock) SMEZK1
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  workflow_dispatch: {}
+
+env:
+  STOCK_VDLKM_URL: https://github.com/johannaschmelf-source/SM-A146P-KernelSU-SUSFS/releases/download/oc-base/vendor_dlkm.erofs
+  OC_GPU_KO_URL: https://github.com/johannaschmelf-source/SM-A146P-KernelSU-SUSFS/releases/download/oc-base/mtk_gpufreq_mt6833_oc.ko
+
+jobs:
+  repack:
+    name: Repack GPU-only vendor_dlkm (swap only gpufreq)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends erofs-utils attr curl file
+
+      - name: Download stock erofs + OC gpufreq
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          curl -fSL --retry 5 -o "$RUNNER_TEMP/stock_vdlkm.erofs" "$STOCK_VDLKM_URL"
+          curl -fSL --retry 5 -o "$RUNNER_TEMP/gpufreq_oc.ko"     "$OC_GPU_KO_URL"
+          ls -lh "$RUNNER_TEMP/stock_vdlkm.erofs" "$RUNNER_TEMP/gpufreq_oc.ko"
+          echo "--- OC gpufreq vermagic ---"
+          strings "$RUNNER_TEMP/gpufreq_oc.ko" | grep -E '^vermagic=' | head -1
+          file "$RUNNER_TEMP/stock_vdlkm.erofs"
+
+      - name: Repack (swap ONLY mtk_gpufreq_mt6833.ko, keep CPU_DVFS stock)
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP"; OUT="$RUNNER_TEMP/out"
+          sudo mkdir -p /mnt/vd
+          sudo mount -o loop,ro -t erofs "$WORK/stock_vdlkm.erofs" /mnt/vd
+          mkdir -p "$WORK/vd_tree"
+          sudo cp -a /mnt/vd/. "$WORK/vd_tree/"
+          sudo umount /mnt/vd
+          MODDIR="$WORK/vd_tree/lib/modules"
+          [ -f "$MODDIR/mtk_gpufreq_mt6833.ko" ] || { echo "::error::stock gpufreq missing"; ls "$MODDIR" | head; exit 1; }
+          [ -f "$MODDIR/CPU_DVFS.ko" ] || { echo "::error::stock CPU_DVFS missing"; exit 1; }
+          LABEL="$(sudo getfattr -n security.selinux --only-values "$MODDIR/mtk_gpufreq_mt6833.ko" 2>/dev/null || echo 'u:object_r:vendor_file:s0')"
+          echo "selinux label: $LABEL"
+          echo "stock gpufreq size: $(stat -c%s "$MODDIR/mtk_gpufreq_mt6833.ko")  stock CPU_DVFS (UNTOUCHED): $(stat -c%s "$MODDIR/CPU_DVFS.ko")"
+          sudo cp -f "$WORK/gpufreq_oc.ko" "$MODDIR/mtk_gpufreq_mt6833.ko"
+          sudo chown root:root "$MODDIR/mtk_gpufreq_mt6833.ko"
+          sudo chmod 644 "$MODDIR/mtk_gpufreq_mt6833.ko"
+          sudo setfattr -n security.selinux -v "$LABEL" "$MODDIR/mtk_gpufreq_mt6833.ko"
+          echo "new gpufreq size: $(stat -c%s "$MODDIR/mtk_gpufreq_mt6833.ko")  CPU_DVFS still: $(stat -c%s "$MODDIR/CPU_DVFS.ko")"
+          sudo mkfs.erofs -zlz4hc "$OUT/vendor_dlkm_gpuonly.img" "$WORK/vd_tree"
+          STOCK=$(stat -c%s "$WORK/stock_vdlkm.erofs"); NEW=$(stat -c%s "$OUT/vendor_dlkm_gpuonly.img")
+          echo "stock erofs: $STOCK  gpuonly erofs: $NEW  (slot = 33873920)"
+          if [ "$NEW" -gt 33000000 ]; then echo "::error::image too big for slot"; exit 1; fi
+          cd "$OUT"; sha256sum vendor_dlkm_gpuonly.img | tee SHA256SUMS-gpuonly.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: A146P-GPUonly-1068-SMEZK1
+          path: |
+            ${{ runner.temp }}/out/vendor_dlkm_gpuonly.img
+            ${{ runner.temp }}/out/SHA256SUMS-gpuonly.txt
+          retention-days: 30
