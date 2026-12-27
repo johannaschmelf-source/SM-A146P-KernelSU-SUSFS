@@ -119,11 +119,22 @@ jobs:
           chmod +x scripts/oc_patch.sh
           ./scripts/oc_patch.sh "$WORK_DIR/src"
 
-      - name: Build kernel + modules (QUICK_BUILD=1 / Kleaf Bazel)
+      - name: Enable FULL module build (QUICK_BUILD=0) + skip dist assembly
         run: |
           set -euo pipefail
           cd "$WORK_DIR/src"
-          export QUICK_BUILD=1
+          echo "--- build_kernel.sh before ---"; grep -n 'export QUICK_BUILD' build_kernel.sh || true
+          sed -i 's/^export QUICK_BUILD=1/export QUICK_BUILD=0/' build_kernel.sh
+          echo "--- build_kernel.sh after ---"; grep -n 'export QUICK_BUILD' build_kernel.sh
+          echo "--- build.sh dist target before ---"; grep -n 'KLEAF_DIST_TARGET=' kernel/kernel_device_modules-6.6/build.sh || true
+          sed -i 's#KLEAF_DIST_TARGET=//.*#KLEAF_DIST_TARGET=""#' kernel/kernel_device_modules-6.6/build.sh
+          echo "--- build.sh dist target after ---"; grep -n 'KLEAF_DIST_TARGET=' kernel/kernel_device_modules-6.6/build.sh
+
+      - name: Build kernel + ALL device modules (Kleaf Bazel, full)
+        run: |
+          set -euo pipefail
+          cd "$WORK_DIR/src"
+          export QUICK_BUILD=0
           export BUILD_NUMBER="${BUILD_NUMBER}"
           export SOURCE_DATE_EPOCH="$(date +%s)"
           chmod +x build_kernel.sh kernel/kernel_device_modules-6.6/build.sh
