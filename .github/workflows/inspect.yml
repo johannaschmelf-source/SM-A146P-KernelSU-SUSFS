@@ -1,0 +1,68 @@
+name: Inspect build targets (no compile)
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch: {}
+
+env:
+  TOOLCHAIN_REPO: WildKernels/Samsung_Kernels
+  TOOLCHAIN_BRANCH: SM-A146P-Oneui7-Mediatek
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends git xz-utils ripgrep file
+
+      - name: Clone toolchain + extract tar.xz
+        run: |
+          set -euo pipefail
+          git clone --depth 1 -b "$TOOLCHAIN_BRANCH" --single-branch \
+            "https://github.com/${TOOLCHAIN_REPO}.git" src
+          rm -rf src/.git
+          cd src
+          find . -type f -name '*.tar.xz' -print0 | while IFS= read -r -d '' f; do
+            echo "extract $f"; tar -xf "$f"; rm -f "$f"
+          done
+          echo "=== top-level listing ==="
+          ls -la
+
+      - name: Dump build_kernel.sh
+        run: |
+          echo "############## build_kernel.sh ##############"
+          sed -n '1,220p' src/build_kernel.sh 2>/dev/null || echo "(no src/build_kernel.sh)"
+
+      - name: Dump device build.sh
+        run: |
+          echo "############## kernel/kernel_device_modules-6.6/build.sh ##############"
+          sed -n '1,220p' src/kernel/kernel_device_modules-6.6/build.sh 2>/dev/null || echo "(not found)"
+
+      - name: Grep QUICK_BUILD + bazel targets referenced
+        run: |
+          cd src
+          echo "=== QUICK_BUILD references ==="
+          rg -n --no-heading "QUICK_BUILD" build_kernel.sh kernel/kernel_device_modules-6.6/build.sh 2>/dev/null || true
+          echo "=== 'bazel .* build' / target strings in build scripts ==="
+          rg -n --no-heading -e "tools/bazel" -e "bazel run" -e "bazel build" -e "mgk_64_k66" -e "_dist" -e "copy_to_dist" build_kernel.sh kernel/kernel_device_modules-6.6/build.sh 2>/dev/null || true
+
+      - name: Find which package defines our vendor modules
+        run: |
+          cd src
+          echo "=== files referencing gpufreq_mt6833 / CPU_DVFS / mtk_cpufreq in build defs ==="
+          rg -l --no-heading -e "gpufreq_mt6833" -e "CPU_DVFS" -e "mtk_cpufreq" -g "BUILD.bazel" -g "*.bzl" -g "Kbuild" -g "Makefile" . 2>/dev/null | head -40
+          echo "=== BUILD.bazel targets in kernel_device_modules-6.6 (names) ==="
+          rg -n --no-heading -e "^\s*name\s*=\s*\"" kernel/kernel_device_modules-6.6/BUILD.bazel 2>/dev/null | head -80 || true
+          echo "=== any *.bzl defining the module list / kernel_modules_install / ddk_module for gpufreq ==="
+          rg -n --no-heading -e "gpufreq" kernel/kernel_device_modules-6.6/**/BUILD.bazel 2>/dev/null | head -40 || true
+
+      - name: List bazel aarch64 / dlkm targets (query, may take a few min)
+        run: |
+          cd src
+          chmod +x tools/bazel 2>/dev/null || true
+          timeout 900 ./tools/bazel query 'attr(name, "aarch64", //kernel_device_modules-6.6/...)' 2>/dev/null | head -80 || echo "(bazel query failed/skipped)"
+          echo "=== query for dlkm/modules targets ==="
+          timeout 300 ./tools/bazel query 'filter("dlkm|modules|device", //kernel_device_modules-6.6:all)' 2>/dev/null | head -80 || echo "(query2 failed/skipped)"
