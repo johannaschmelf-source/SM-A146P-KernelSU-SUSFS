@@ -129,35 +129,54 @@ jobs:
           chmod +x build_kernel.sh kernel/kernel_device_modules-6.6/build.sh
           bash -e ./build_kernel.sh
 
-      - name: Collect patched modules
+      - name: Upload ALL built modules (safety net, pre-repack)
+        if: always()
+        shell: bash
         run: |
-          set -uo pipefail
-          echo "=== bazel output roots (symlink targets) ==="
-          echo "src/out    -> $(readlink -f "$WORK_DIR/src/out" 2>/dev/null || echo none)"
-          echo "bazel-bin  -> $(readlink -f "$WORK_DIR/src/kernel/bazel-bin" 2>/dev/null || echo none)"
-          ROOTS="$WORK_DIR $HOME/.cache/bazel /home/runner/.cache/bazel"
-          echo "=== searching for target modules (following symlinks) ==="
-          CPU_KO="$(find -L $ROOTS -type f -name 'CPU_DVFS.ko' 2>/dev/null | head -n1)"
-          GPU_KO="$(find -L $ROOTS -type f -name 'mtk_gpufreq_mt6833.ko' 2>/dev/null | head -n1)"
-          echo "CPU_DVFS.ko: ${CPU_KO:-<none>}"
-          echo "gpufreq.ko : ${GPU_KO:-<none>}"
+          set +e
+          find "$WORK_DIR/src/out" -type f -name '*.ko' 2>/dev/null > /tmp/ko_list.txt
+          echo "built .ko count: $(wc -l < /tmp/ko_list.txt)"
+          if [ -s /tmp/ko_list.txt ]; then
+            tar czf "$OUT_DIR/all_modules.tgz" -T /tmp/ko_list.txt 2>/dev/null
+            ls -lh "$OUT_DIR/all_modules.tgz" || true
+          fi
+      - name: Upload raw modules artifact
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: raw-ko-${{ github.run_id }}
+          path: ${{ env.OUT_DIR }}/all_modules.tgz
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Collect patched modules
+        shell: bash
+        run: |
+          set +e
+          echo "=== real .ko files under src/out (no symlink follow) ==="
+          LIST=/tmp/all_ko.txt
+          find "$WORK_DIR/src/out" -type f -name '*.ko' 2>/dev/null > "$LIST"
+          TOTAL=$(wc -l < "$LIST")
+          echo "total .ko under src/out: $TOTAL"
+          echo "--- unique .ko basenames (first 300) ---"
+          sed 's#.*/##' "$LIST" | sort -u | head -300
+          echo "--- dvfs/gpufreq/cpufreq/mediatek/eem matches (full paths) ---"
+          grep -iE 'dvfs|gpufreq|cpufreq|mtk_|mediatek|eem' "$LIST" | head -80
+          CPU_KO=$(grep -m1 -E '/CPU_DVFS\.ko$' "$LIST")
+          GPU_KO=$(grep -m1 -E '/mtk_gpufreq_mt6833\.ko$' "$LIST")
+          echo "CPU_KO=${CPU_KO:-<none>}"
+          echo "GPU_KO=${GPU_KO:-<none>}"
           if [ -z "$CPU_KO" ] || [ -z "$GPU_KO" ]; then
-            echo "::warning::named modules not found - dumping full .ko inventory for diagnosis"
-            TOTAL="$(find -L $ROOTS -type f -name '*.ko' 2>/dev/null | wc -l)"
-            echo "=== total .ko files found: $TOTAL ==="
-            echo "=== unique .ko names (first 300) ==="
-            find -L $ROOTS -type f -name '*.ko' 2>/dev/null | sed 's#.*/##' | sort -u | head -300
-            echo "=== any mediatek/cpufreq/gpu .ko (full paths) ==="
-            find -L $ROOTS -type f -name '*.ko' 2>/dev/null | grep -iE 'dvfs|gpufreq|cpufreq|mtk_|mediatek' | head -60
-            echo "::error::Built target modules not found (see inventory above)"
+            echo "::error::target modules not found under src/out (inventory above)"
             exit 1
           fi
           cp -f "$CPU_KO" "$OUT_DIR/CPU_DVFS.ko"
           cp -f "$GPU_KO" "$OUT_DIR/mtk_gpufreq_mt6833.ko"
           echo "--- vermagic check (expect abA146PXXSMEZK1) ---"
           for k in "$OUT_DIR/CPU_DVFS.ko" "$OUT_DIR/mtk_gpufreq_mt6833.ko"; do
-            echo "$k:"; strings "$k" | grep -E '^vermagic=' || true
+            echo -n "$k: "; strings "$k" | grep -E '^vermagic=' | head -1
           done
+          echo "collect OK"
 
       - name: Repack vendor_dlkm (swap 2 modules, keep rest stock)
         run: |
