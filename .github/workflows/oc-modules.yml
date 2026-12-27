@@ -131,21 +131,32 @@ jobs:
 
       - name: Collect patched modules
         run: |
-          set -euo pipefail
-          CPU_KO="$(find "$WORK_DIR/src" -name 'CPU_DVFS.ko' | head -n1 || true)"
-          GPU_KO="$(find "$WORK_DIR/src" -name 'mtk_gpufreq_mt6833.ko' | head -n1 || true)"
-          echo "CPU_DVFS.ko: $CPU_KO"
-          echo "gpufreq.ko : $GPU_KO"
+          set -uo pipefail
+          echo "=== bazel output roots (symlink targets) ==="
+          echo "src/out    -> $(readlink -f "$WORK_DIR/src/out" 2>/dev/null || echo none)"
+          echo "bazel-bin  -> $(readlink -f "$WORK_DIR/src/kernel/bazel-bin" 2>/dev/null || echo none)"
+          ROOTS="$WORK_DIR $HOME/.cache/bazel /home/runner/.cache/bazel"
+          echo "=== searching for target modules (following symlinks) ==="
+          CPU_KO="$(find -L $ROOTS -type f -name 'CPU_DVFS.ko' 2>/dev/null | head -n1)"
+          GPU_KO="$(find -L $ROOTS -type f -name 'mtk_gpufreq_mt6833.ko' 2>/dev/null | head -n1)"
+          echo "CPU_DVFS.ko: ${CPU_KO:-<none>}"
+          echo "gpufreq.ko : ${GPU_KO:-<none>}"
           if [ -z "$CPU_KO" ] || [ -z "$GPU_KO" ]; then
-            echo "::error::Built modules not found"
-            find "$WORK_DIR/src" -name '*.ko' | grep -iE 'cpu_dvfs|gpufreq_mt6833' || true
+            echo "::warning::named modules not found - dumping full .ko inventory for diagnosis"
+            TOTAL="$(find -L $ROOTS -type f -name '*.ko' 2>/dev/null | wc -l)"
+            echo "=== total .ko files found: $TOTAL ==="
+            echo "=== unique .ko names (first 300) ==="
+            find -L $ROOTS -type f -name '*.ko' 2>/dev/null | sed 's#.*/##' | sort -u | head -300
+            echo "=== any mediatek/cpufreq/gpu .ko (full paths) ==="
+            find -L $ROOTS -type f -name '*.ko' 2>/dev/null | grep -iE 'dvfs|gpufreq|cpufreq|mtk_|mediatek' | head -60
+            echo "::error::Built target modules not found (see inventory above)"
             exit 1
           fi
           cp -f "$CPU_KO" "$OUT_DIR/CPU_DVFS.ko"
           cp -f "$GPU_KO" "$OUT_DIR/mtk_gpufreq_mt6833.ko"
-          echo "--- vermagic check ---"
+          echo "--- vermagic check (expect abA146PXXSMEZK1) ---"
           for k in "$OUT_DIR/CPU_DVFS.ko" "$OUT_DIR/mtk_gpufreq_mt6833.ko"; do
-            strings "$k" | grep -E '^vermagic=' || true
+            echo "$k:"; strings "$k" | grep -E '^vermagic=' || true
           done
 
       - name: Repack vendor_dlkm (swap 2 modules, keep rest stock)
