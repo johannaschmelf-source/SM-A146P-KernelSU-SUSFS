@@ -1,0 +1,203 @@
+name: OC Modules SM-A146P (GPU 1068 + CPU 2.4) SMEZK1
+
+permissions:
+  contents: write
+  actions: read
+
+on:
+  workflow_dispatch: {}
+
+env:
+  DEVICE_MODEL: SM-A146P
+  BUILD_NUMBER: A146PXXSMEZK1
+  TOOLCHAIN_REPO: WildKernels/Samsung_Kernels
+  TOOLCHAIN_BRANCH: SM-A146P-Oneui7-Mediatek
+  GDRIVE_U1_OPENSOURCE_ID: 1pz7OJUrY7A-E37x2r5pmr0EnHimZcSdL
+  GDRIVE_A146P_DTS_ID: 1k4yr3-pZgHL7yYxeTm37uL1O4eo0GDOF
+  OC_VDLKM_URL: https://github.com/johannaschmelf-source/SM-A146P-KernelSU-SUSFS/releases/download/oc-base/vendor_dlkm.erofs
+
+jobs:
+  build:
+    name: Build patched CPU_DVFS + gpufreq modules (SMEZK1 vermagic)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Free disk space
+        uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: true
+          remove_swap: true
+          remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox postgresql* temurin-* *llvm* mysql* dotnet-sdk-*"
+          remove_packages_one_command: true
+          remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell /usr/local/julia /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/gradle"
+          rm_cmd: "rmz"
+          rmz_version: "3.1.1"
+          testing: false
+
+      - name: Setup swap space (8 GB)
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 8
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python-is-python3 lz4 zip unzip perl cpio file patch curl git xz-utils \
+            erofs-utils attr
+          df -h
+
+      - name: Prepare workspace paths
+        run: |
+          WORK_DIR="${RUNNER_TEMP}/kernel_work"
+          OUT_DIR="${GITHUB_WORKSPACE}/release_out"
+          mkdir -p "$WORK_DIR" "$OUT_DIR"
+          echo "WORK_DIR=$WORK_DIR" >> "$GITHUB_ENV"
+          echo "OUT_DIR=$OUT_DIR" >> "$GITHUB_ENV"
+
+      - name: Clone toolchain base from WildKernels/Samsung_Kernels
+        run: |
+          set -euo pipefail
+          git clone --depth 1 -b "$TOOLCHAIN_BRANCH" --single-branch \
+            "https://github.com/${TOOLCHAIN_REPO}.git" "$WORK_DIR/src"
+          rm -rf "$WORK_DIR/src/.git"
+          cd "$WORK_DIR/src"
+          find . -type f -name '*.tar.xz' -print0 | while IFS= read -r -d '' f; do
+            echo "  Extracting $f"; tar -xf "$f"; rm -f "$f"
+          done
+          cp -f "$WORK_DIR/src/kernel/kernel_device_modules-6.6/build.sh" "$WORK_DIR/quick_build.sh"
+          df -h
+
+      - name: Download Binary-L opensource & overlay exact Samsung source
+        run: |
+          set -euo pipefail
+          gdrive_dl() {
+            local id="$1" out="$2"
+            local url="https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t"
+            echo "Downloading $(basename "$out")..."
+            curl -fSL --retry 5 --retry-delay 5 --retry-all-errors -o "$out" "$url"
+            if file "$out" | grep -qiE "HTML|ASCII text"; then
+              echo "::error::Google Drive returned HTML/text for $out"; head -c 500 "$out"; exit 1
+            fi
+            ls -lh "$out"
+          }
+          gdrive_dl "$GDRIVE_U1_OPENSOURCE_ID" "$WORK_DIR/U1.zip"
+          gdrive_dl "$GDRIVE_A146P_DTS_ID" "$WORK_DIR/DTS.zip"
+
+          mkdir -p "$WORK_DIR/binL_zip" "$WORK_DIR/binL" "$WORK_DIR/dts_zip"
+          unzip -q -o "$WORK_DIR/U1.zip" Kernel.tar.gz -d "$WORK_DIR/binL_zip"
+          tar -xzf "$WORK_DIR/binL_zip/Kernel.tar.gz" -C "$WORK_DIR/binL"
+          chmod -R u+w "$WORK_DIR/binL"
+          unzip -q -o "$WORK_DIR/DTS.zip" A146PXXULEZJ3_kernel.tar.gz -d "$WORK_DIR/dts_zip"
+          tar -xzf "$WORK_DIR/dts_zip/A146PXXULEZJ3_kernel.tar.gz" --strip-components=1 -C "$WORK_DIR/binL"
+          chmod -R u+w "$WORK_DIR/binL"
+
+          for rel in "kernel-6.6" "kernel/kernel_device_modules-6.6" "kernel/configs" "kernel/vendor" "vendor"; do
+            echo "  Replacing ${rel}..."
+            rm -rf "$WORK_DIR/src/${rel}"
+            mv "$WORK_DIR/binL/${rel}" "$WORK_DIR/src/${rel}"
+          done
+          cp -f "$WORK_DIR/binL/kernel/build/bazel_mgk_rules/mgk.bzl" \
+            "$WORK_DIR/src/kernel/build/bazel_mgk_rules/mgk.bzl"
+          cp -f "$WORK_DIR/quick_build.sh" "$WORK_DIR/src/kernel/kernel_device_modules-6.6/build.sh"
+          chmod +x "$WORK_DIR/src/kernel/kernel_device_modules-6.6/build.sh"
+          ln -sfn ../kernel-6.6 "$WORK_DIR/src/kernel/kernel-6.6"
+          rm -rf "$WORK_DIR/binL" "$WORK_DIR/binL_zip" "$WORK_DIR/dts_zip" "$WORK_DIR/U1.zip" "$WORK_DIR/DTS.zip"
+          chmod -R u+w "$WORK_DIR/src/kernel-6.6" "$WORK_DIR/src/kernel/kernel_device_modules-6.6"
+          head -n 6 "$WORK_DIR/src/kernel-6.6/Makefile"
+          df -h
+
+      - name: Apply OC patch (GPU 1068 + CPU 2.4 B24G + voltage ceilings)
+        run: |
+          set -euo pipefail
+          chmod +x scripts/oc_patch.sh
+          ./scripts/oc_patch.sh "$WORK_DIR/src"
+
+      - name: Build kernel + modules (QUICK_BUILD=1 / Kleaf Bazel)
+        run: |
+          set -euo pipefail
+          cd "$WORK_DIR/src"
+          export QUICK_BUILD=1
+          export BUILD_NUMBER="${BUILD_NUMBER}"
+          export SOURCE_DATE_EPOCH="$(date +%s)"
+          chmod +x build_kernel.sh kernel/kernel_device_modules-6.6/build.sh
+          bash -e ./build_kernel.sh
+
+      - name: Collect patched modules
+        run: |
+          set -euo pipefail
+          CPU_KO="$(find "$WORK_DIR/src" -name 'CPU_DVFS.ko' | head -n1 || true)"
+          GPU_KO="$(find "$WORK_DIR/src" -name 'mtk_gpufreq_mt6833.ko' | head -n1 || true)"
+          echo "CPU_DVFS.ko: $CPU_KO"
+          echo "gpufreq.ko : $GPU_KO"
+          if [ -z "$CPU_KO" ] || [ -z "$GPU_KO" ]; then
+            echo "::error::Built modules not found"
+            find "$WORK_DIR/src" -name '*.ko' | grep -iE 'cpu_dvfs|gpufreq_mt6833' || true
+            exit 1
+          fi
+          cp -f "$CPU_KO" "$OUT_DIR/CPU_DVFS.ko"
+          cp -f "$GPU_KO" "$OUT_DIR/mtk_gpufreq_mt6833.ko"
+          echo "--- vermagic check ---"
+          for k in "$OUT_DIR/CPU_DVFS.ko" "$OUT_DIR/mtk_gpufreq_mt6833.ko"; do
+            strings "$k" | grep -E '^vermagic=' || true
+          done
+
+      - name: Repack vendor_dlkm (swap 2 modules, keep rest stock)
+        run: |
+          set -euo pipefail
+          curl -fSL --retry 5 -o "$WORK_DIR/stock_vdlkm.erofs" "$OC_VDLKM_URL"
+          ls -lh "$WORK_DIR/stock_vdlkm.erofs"
+          sudo mkdir -p /mnt/vd
+          sudo mount -o loop,ro -t erofs "$WORK_DIR/stock_vdlkm.erofs" /mnt/vd
+          mkdir -p "$WORK_DIR/vd_tree"
+          sudo cp -a /mnt/vd/. "$WORK_DIR/vd_tree/"
+          sudo umount /mnt/vd
+          MODDIR="$WORK_DIR/vd_tree/lib/modules"
+          [ -f "$MODDIR/CPU_DVFS.ko" ] || { echo "::error::stock CPU_DVFS.ko missing in erofs"; ls "$MODDIR" | head; exit 1; }
+          LABEL="$(sudo getfattr -n security.selinux --only-values "$MODDIR/CPU_DVFS.ko" 2>/dev/null || echo 'u:object_r:vendor_file:s0')"
+          echo "selinux label: $LABEL"
+          echo "stock sizes:"; ls -l "$MODDIR/CPU_DVFS.ko" "$MODDIR/mtk_gpufreq_mt6833.ko"
+          sudo cp -f "$OUT_DIR/CPU_DVFS.ko" "$MODDIR/CPU_DVFS.ko"
+          sudo cp -f "$OUT_DIR/mtk_gpufreq_mt6833.ko" "$MODDIR/mtk_gpufreq_mt6833.ko"
+          sudo chown root:root "$MODDIR/CPU_DVFS.ko" "$MODDIR/mtk_gpufreq_mt6833.ko"
+          sudo chmod 644 "$MODDIR/CPU_DVFS.ko" "$MODDIR/mtk_gpufreq_mt6833.ko"
+          sudo setfattr -n security.selinux -v "$LABEL" "$MODDIR/CPU_DVFS.ko"
+          sudo setfattr -n security.selinux -v "$LABEL" "$MODDIR/mtk_gpufreq_mt6833.ko"
+          echo "new sizes:"; ls -l "$MODDIR/CPU_DVFS.ko" "$MODDIR/mtk_gpufreq_mt6833.ko"
+          sudo mkfs.erofs -zlz4hc "$OUT_DIR/vendor_dlkm_oc.img" "$WORK_DIR/vd_tree"
+          STOCK=$(stat -c%s "$WORK_DIR/stock_vdlkm.erofs")
+          NEW=$(stat -c%s "$OUT_DIR/vendor_dlkm_oc.img")
+          echo "stock erofs: $STOCK bytes,  OC erofs: $NEW bytes"
+          if [ "$NEW" -gt "$STOCK" ]; then
+            echo "::warning::OC image ($NEW) larger than stock ($STOCK) - check partition fit before flashing"
+          fi
+
+      - name: Checksums
+        run: |
+          cd "$OUT_DIR"
+          sha256sum CPU_DVFS.ko mtk_gpufreq_mt6833.ko vendor_dlkm_oc.img | tee SHA256SUMS.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: A146P-OC-SMEZK1-modules
+          path: |
+            ${{ env.OUT_DIR }}/CPU_DVFS.ko
+            ${{ env.OUT_DIR }}/mtk_gpufreq_mt6833.ko
+            ${{ env.OUT_DIR }}/vendor_dlkm_oc.img
+            ${{ env.OUT_DIR }}/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Upload patch rejects on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: logs-${{ github.run_id }}
+          path: ${{ env.WORK_DIR }}/src/**/*.rej
+          if-no-files-found: ignore
